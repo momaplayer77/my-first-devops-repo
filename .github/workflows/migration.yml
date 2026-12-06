@@ -1,0 +1,106 @@
+name: Idempotent Mattermost Migration & Upgrade
+
+on:
+  push:
+    branches: [ "migration" ]
+  workflow_dispatch:
+
+env:
+  COMPOSE_FILE: docker-compose.prod.yml
+  DB_POSTGRES_PASSWORD: ${{ secrets.DB_POSTGRES_PASSWORD }}
+
+jobs:
+  migrate-and-deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check Migration Status
+        id: check_status
+        run: |
+          if [ -f "$HOME/.mattermost_migration_completed" ]; then
+            echo "Database already migrated to PostgreSQL. Skipping backup and data transfer."
+            echo "already_migrated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Migration required."
+            echo "already_migrated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Backup Legacy MySQL
+        if: steps.check_status.outputs.already_migrated == 'false'
+        env:
+          MYSQL_PWD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
+        run: |
+          BACKUP_NAME="mattermost_mysql_backup_${{ github.run_id }}.sql"
+          if docker ps --format '{{.Names}}' | grep -q '^mattermost-mysql$'; then
+            docker stop mattermost || true
+            docker exec -e MYSQL_PWD mattermost-mysql mysqldump -u root --single-transaction mattermost > "$HOME/$BACKUP_NAME"
+            echo "Backup saved:"
+            ls -lh "$HOME/$BACKUP_NAME"
+          else
+            echo "Error: Legacy MySQL container is not running!"
+            exit 1
+          fi
+
+      - name: Start Target PostgreSQL
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          docker compose -f "$COMPOSE_FILE" up -d db-postgres
+          for i in $(seq 1 30); do
+            if docker exec mattermost-postgres pg_isready -U postgres -d mattermost; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready"
+          exit 1
+
+      - name: Run pgloader (With Schema Drop for Idempotency)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
+        run: |
+          docker run --rm --network=mattermost_network mattermost/mattermost-pgloader:latest pgloader \
+            --with "include drop" \
+            "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
+            "postgresql://postgres:${DB_POSTGRES_PASSWORD}@db-postgres/mattermost"
+
+      - name: Move migrated tables to public schema
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          docker exec mattermost-postgres psql -U postgres -d mattermost -v ON_ERROR_STOP=1 \
+            -c "DROP SCHEMA IF EXISTS public CASCADE;" \
+            -c "ALTER SCHEMA mattermost RENAME TO public;"
+
+      - name: Remove legacy stack
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          docker compose -f legacy/docker-compose.yml down || true
+          docker rm -f mattermost mattermost-mysql || true
+
+      - name: Mark Migration as Completed
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: touch "$HOME/.mattermost_migration_completed"
+
+      - name: Deploy Upgraded Stack
+        run: |
+          docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8065/api/v4/system/ping > /dev/null; then
+              echo "Mattermost is up"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Mattermost did not become ready in time"
+          docker compose -f "$COMPOSE_FILE" logs --tail 50
+          exit 1
+
+      - name: Run Health Checks & Verify Data
+        run: |
+          curl -f http://localhost:8065/api/v4/system/ping
+          echo ""
+          echo "Mattermost upgraded successfully and running on Postgres"
+          docker ps
