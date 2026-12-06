@@ -56,7 +56,8 @@ Depends: libc6 (>= 2.17)
 EOF
 
           mkdir -p dist
-          dpkg-deb --build --root-owner-group "${ROOT}" "dist/${PKG}_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "${ROOT}" \
+            "dist/${PKG}_${VER}_amd64.deb"
           echo "deb_path=dist/${PKG}_${VER}_amd64.deb" >> "$GITHUB_OUTPUT"
 
       - name: Upload .deb to Nexus (APT deploy)
@@ -79,7 +80,8 @@ EOF
             set -euo pipefail
             apt-get update -y
             apt-get install -y --no-install-recommends ca-certificates curl
-            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/ stable main" > /etc/apt/sources.list.d/syspulse.list
+            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/ stable main" \
+              > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
             dpkg -s syspulse | grep -E "^(Package|Version|Architecture)"
