@@ -68,17 +68,17 @@ jobs:
       - name: Build PostgreSQL schema (migration-assist)
         if: steps.check_status.outputs.already_migrated == 'false'
         run: |
-          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5433/mattermost?sslmode=disable"
           "$HOME/tools/migration-assist" postgres "$PG_DSN" --run-migrations --mattermost-version="$LEGACY_MM_VERSION"
 
       - name: Run pgloader (data only)
         if: steps.check_status.outputs.already_migrated == 'false'
         run: |
           MA="$HOME/tools/migration-assist"
-          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5433/mattermost?sslmode=disable"
           MYSQL_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(localhost:3306)/mattermost"
           "$MA" pgloader --mysql="$MYSQL_DSN" --postgres="$PG_DSN" --remove-null-chars > migration.load
-          sed -i '' -e 's/localhost:3306/mattermost-mysql:3306/g' -e 's/localhost:5432/db-postgres:5432/g' migration.load
+          sed -i '' -e 's/localhost:3306/mattermost-mysql:3306/g' -e 's/localhost:5433/db-postgres:5432/g' migration.load
           docker run --rm --network=mattermost_network -v "$PWD":/home/migration \
             mattermost/mattermost-pgloader:latest pgloader /home/migration/migration.load > migration.log 2>&1 \
             || { tail -60 migration.log; rm -f migration.load; exit 1; }
@@ -88,7 +88,7 @@ jobs:
       - name: Create indexes (post-migrate)
         if: steps.check_status.outputs.already_migrated == 'false'
         run: |
-          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5433/mattermost?sslmode=disable"
           "$HOME/tools/migration-assist" postgres post-migrate --create-indexes "$PG_DSN"
 
       - name: Remove legacy stack
