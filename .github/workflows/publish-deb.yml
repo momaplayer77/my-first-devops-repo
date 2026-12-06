@@ -28,7 +28,8 @@ jobs:
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
           ls -lh dist/syspulse
 
-      - name: Package as .deb
+      # Собираем .deb внутри чистого контейнера Ubuntu
+      - name: Package as .deb (inside Docker)
         id: pack
         run: |
           set -euo pipefail
@@ -37,17 +38,21 @@ jobs:
           echo "Building ${PKG} ${VER}"
           echo "pkg_ver=${VER}" >> "$GITHUB_OUTPUT"
 
-          ROOT="build/${PKG}_${VER}"
-          rm -rf "$ROOT"
-          mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
-          cp dist/syspulse "${ROOT}/usr/bin/${PKG}"
-          chmod 755 "${ROOT}/usr/bin/${PKG}"
+          docker run --rm -v "$(pwd):/workspace" -w /workspace ubuntu:22.04 bash -c "
+            set -euo pipefail
+            PKG=${PKG}
+            VER=${VER}
+            ROOT=build/\${PKG}_\${VER}
+            rm -rf \"\$ROOT\"
+            mkdir -p \"\${ROOT}/DEBIAN\" \"\${ROOT}/usr/bin\"
+            cp dist/syspulse \"\${ROOT}/usr/bin/\${PKG}\"
+            chmod 755 \"\${ROOT}/usr/bin/\${PKG}\"
 
-          printf 'Package: %s\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: amd64\nMaintainer: DevOps Team <devops@example.com>\nDescription: Lightweight CLI tool for a system health snapshot\n Reads /proc and reports uptime, load average and memory info.\nDepends: libc6 (>= 2.17)\n' "${PKG}" "${VER}" > "${ROOT}/DEBIAN/control"
+            printf 'Package: %s\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: amd64\nMaintainer: DevOps Team <devops@example.com>\nDescription: Lightweight CLI tool for a system health snapshot\n Reads /proc and reports uptime, load average and memory info.\nDepends: libc6 (>= 2.17)\n' \"\${PKG}\" \"\${VER}\" > \"\${ROOT}/DEBIAN/control\"
 
-          mkdir -p dist
-          dpkg-deb --build --root-owner-group "${ROOT}" \
-            "dist/${PKG}_${VER}_amd64.deb"
+            mkdir -p dist
+            dpkg-deb --build --root-owner-group \"\${ROOT}\" \"dist/\${PKG}_\${VER}_amd64.deb\"
+          "
           echo "deb_path=dist/${PKG}_${VER}_amd64.deb" >> "$GITHUB_OUTPUT"
 
       - name: Upload .deb to Nexus (APT deploy)
