@@ -2,7 +2,7 @@ name: Full Stack Application Deployment Test
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
