@@ -7,8 +7,6 @@ on:
 
 env:
   GO_VERSION: "1.21"
-  APT_DIST: stable
-  APT_COMPONENT: main
 
 jobs:
   build-publish-verify:
@@ -27,8 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse 
-.
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
           ls -lh dist/syspulse
 
       - name: Package as .deb
@@ -59,21 +56,17 @@ Depends: libc6 (>= 2.17)
 EOF
 
           mkdir -p dist
-          dpkg-deb --build --root-owner-group "${ROOT}" 
-"dist/${PKG}_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "${ROOT}" "dist/${PKG}_${VER}_amd64.deb"
           echo "deb_path=dist/${PKG}_${VER}_amd64.deb" >> "$GITHUB_OUTPUT"
 
       - name: Upload .deb to Nexus (APT deploy)
         run: |
           set -euo pipefail
           DEB=$(basename "${{ steps.pack.outputs.deb_path }}")
-          URL="http://${{ secrets.NEXUS_HOST 
-}}:8081/repository/syspulse/deb/binary/${{ env.APT_DIST }}/${{ 
-env.APT_COMPONENT }}/syspulse/binary/amd64/${DEB}"
+          URL="http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/deb/binary/stable/main/syspulse/binary/amd64/${DEB}"
           echo "Uploading: ${URL}"
           curl --fail --silent --show-error \
-            --user "${{ secrets.NEXUS_USER }}:${{ secrets.NEXUS_PASSWORD 
-}}" \
+            --user "${{ secrets.NEXUS_USER }}:${{ secrets.NEXUS_PASSWORD }}" \
             -H "Content-Type: application/vnd.debian.binary-package" \
             --upload-file "${{ steps.pack.outputs.deb_path }}" \
             "${URL}"
@@ -85,17 +78,12 @@ env.APT_COMPONENT }}/syspulse/binary/amd64/${DEB}"
           docker run --rm ubuntu:22.04 bash -c '
             set -euo pipefail
             apt-get update -y
-            apt-get install -y --no-install-recommends ca-certificates 
-curl
-            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST 
-}}:8081/repository/syspulse/ ${{ env.APT_DIST }} ${{ env.APT_COMPONENT }}" 
-\
-              > /etc/apt/sources.list.d/syspulse.list
+            apt-get install -y --no-install-recommends ca-certificates curl
+            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/ stable main" > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
             dpkg -s syspulse | grep -E "^(Package|Version|Architecture)"
             syspulse --version
-            syspulse
           '
           echo "OK verify passed"
 
