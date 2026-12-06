@@ -1,0 +1,90 @@
+name: Full Stack Application Deployment Test
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy-and-test:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create .env file from secrets
+        run: |
+          cat > .env << ENVEOF
+          DB_HOST=${{ secrets.DB_HOST }}
+          DB_PORT=${{ secrets.DB_PORT }}
+          DB_NAME=${{ secrets.DB_NAME }}
+          DB_USER=${{ secrets.DB_USER }}
+          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          APP_PORT=${{ secrets.APP_PORT }}
+          APP_SECRET=${{ secrets.APP_SECRET }}
+          API_KEY=${{ secrets.API_KEY }}
+          ENVEOF
+          echo ".env created"
+          sed 's/=.*/=***/' .env > env-masked.txt
+          cat env-masked.txt
+
+      - name: Deploy with Docker Compose
+        run: |
+          docker compose up -d --build
+          sleep 20
+          docker compose ps
+
+      - name: Verify containers are running
+        run: |
+          if docker compose ps | grep -q "Up\|running"; then
+            echo "All containers are running"
+          else
+            docker compose logs
+            exit 1
+          fi
+
+      - name: Run application tests
+        run: |
+          echo "Test 1: app and database"
+          curl -f http://localhost:${{ secrets.APP_PORT }}/health
+          curl -f http://localhost:${{ secrets.APP_PORT }}/api/data
+
+          echo "Test 2: DB vs web"
+          DB_COUNT=$(docker compose exec -T db psql -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} -t -c "SELECT COUNT(*) FROM items;" | tr -d ' \r\n')
+          WEB_COUNT=$(curl -s http://localhost:${{ secrets.APP_PORT }}/api/items/count)
+          echo "Database count: $DB_COUNT"
+          echo "Web API count: $WEB_COUNT"
+          echo "DB_COUNT=$DB_COUNT" > counts.txt
+          echo "WEB_COUNT=$WEB_COUNT" >> counts.txt
+          [ "$DB_COUNT" = "$WEB_COUNT" ]
+
+      - name: Create test report
+        if: always()
+        run: |
+          cat > test-report.md << REPORTEOF
+          # Deployment Test Report
+          - Date: $(date)
+          - Containers: see docker-ps.txt
+          - Counts: $(cat counts.txt 2>/dev/null | tr '\n' ' ')
+          REPORTEOF
+
+      - name: Save Docker logs
+        if: always()
+        run: |
+          docker compose logs > deployment-logs.txt
+          docker images > docker-images.txt
+          docker ps -a > docker-ps.txt
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-artifacts
+          path: |
+            env-masked.txt
+            test-report.md
+            deployment-logs.txt
+            docker-images.txt
+            docker-ps.txt
+          retention-days: 30
