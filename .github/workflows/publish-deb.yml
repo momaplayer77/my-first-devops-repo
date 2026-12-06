@@ -106,4 +106,3 @@ curl
           name: syspulse-deb
           path: dist/*.deb
           retention-days: 7
-
