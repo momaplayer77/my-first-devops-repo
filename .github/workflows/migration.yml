@@ -8,6 +8,8 @@ on:
 env:
   COMPOSE_FILE: docker-compose.prod.yml
   DB_POSTGRES_PASSWORD: ${{ secrets.DB_POSTGRES_PASSWORD }}
+  MYSQL_ROOT_PASSWORD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
+  LEGACY_MM_VERSION: "9.5.14"
 
 jobs:
   migrate-and-deploy:
@@ -30,13 +32,11 @@ jobs:
 
       - name: Backup Legacy MySQL
         if: steps.check_status.outputs.already_migrated == 'false'
-        env:
-          MYSQL_PWD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
         run: |
           BACKUP_NAME="mattermost_mysql_backup_${{ github.run_id }}.sql"
           if docker ps --format '{{.Names}}' | grep -q '^mattermost-mysql$'; then
             docker stop mattermost || true
-            docker exec -e MYSQL_PWD mattermost-mysql mysqldump -u root --single-transaction mattermost > "$HOME/$BACKUP_NAME"
+            docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mattermost-mysql mysqldump -u root --single-transaction mattermost > "$HOME/$BACKUP_NAME"
             echo "Backup saved:"
             ls -lh "$HOME/$BACKUP_NAME"
           else
@@ -44,35 +44,52 @@ jobs:
             exit 1
           fi
 
-      - name: Start Target PostgreSQL
+      - name: Check and prepare MySQL schema
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          "$HOME/tools/migration-assist" mysql "root:${MYSQL_ROOT_PASSWORD}@tcp(localhost:3306)/mattermost" --fix-artifacts --fix-unicode --fix-varchar
+
+      - name: Start Target PostgreSQL and reset schema
         if: steps.check_status.outputs.already_migrated == 'false'
         run: |
           docker compose -f "$COMPOSE_FILE" up -d db-postgres
           for i in $(seq 1 30); do
             if docker exec mattermost-postgres pg_isready -U postgres -d mattermost; then
-              exit 0
+              break
             fi
             sleep 2
           done
-          echo "PostgreSQL did not become ready"
-          exit 1
-
-      - name: Run pgloader (With Schema Drop for Idempotency)
-        if: steps.check_status.outputs.already_migrated == 'false'
-        env:
-          MYSQL_ROOT_PASSWORD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
-        run: |
-          docker run --rm --network=mattermost_network mattermost/mattermost-pgloader:latest pgloader \
-            --with "include drop" \
-            "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
-            "postgresql://postgres:${DB_POSTGRES_PASSWORD}@db-postgres/mattermost"
-
-      - name: Move migrated tables to public schema
-        if: steps.check_status.outputs.already_migrated == 'false'
-        run: |
+          # Idempotency: a rerun after a failure always starts from a clean schema
           docker exec mattermost-postgres psql -U postgres -d mattermost -v ON_ERROR_STOP=1 \
             -c "DROP SCHEMA IF EXISTS public CASCADE;" \
-            -c "ALTER SCHEMA mattermost RENAME TO public;"
+            -c "CREATE SCHEMA public;" \
+            -c "ALTER SCHEMA public OWNER TO postgres;"
+
+      - name: Build PostgreSQL schema (migration-assist)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          "$HOME/tools/migration-assist" postgres "$PG_DSN" --run-migrations --mattermost-version="$LEGACY_MM_VERSION"
+
+      - name: Run pgloader (data only)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          MA="$HOME/tools/migration-assist"
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          MYSQL_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(localhost:3306)/mattermost"
+          "$MA" pgloader --mysql="$MYSQL_DSN" --postgres="$PG_DSN" --remove-null-chars > migration.load
+          sed -i '' -e 's/localhost:3306/mattermost-mysql:3306/g' -e 's/localhost:5432/db-postgres:5432/g' migration.load
+          docker run --rm --network=mattermost_network -v "$PWD":/home/migration \
+            mattermost/mattermost-pgloader:latest pgloader /home/migration/migration.load > migration.log 2>&1 \
+            || { tail -60 migration.log; rm -f migration.load; exit 1; }
+          tail -40 migration.log
+          rm -f migration.load
+
+      - name: Create indexes (post-migrate)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          PG_DSN="postgres://postgres:${DB_POSTGRES_PASSWORD}@localhost:5432/mattermost?sslmode=disable"
+          "$HOME/tools/migration-assist" postgres post-migrate --create-indexes "$PG_DSN"
 
       - name: Remove legacy stack
         if: steps.check_status.outputs.already_migrated == 'false'
@@ -102,5 +119,7 @@ jobs:
         run: |
           curl -f http://localhost:8065/api/v4/system/ping
           echo ""
+          echo "Posts in PostgreSQL:"
+          docker exec mattermost-postgres psql -U postgres -d mattermost -t -c "SELECT COUNT(*) FROM posts;"
           echo "Mattermost upgraded successfully and running on Postgres"
           docker ps
