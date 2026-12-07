@@ -75,7 +75,7 @@ jobs:
             set -euo pipefail
             apt-get update -y
             apt-get install -y --no-install-recommends ca-certificates curl
-            echo "deb [trusted=yes] http://host.docker.internal:8081/repository/syspulse/ stable main" \
+            echo "deb [trusted=yes] http://${{ secrets.NEXUS_USER }}:${{ secrets.NEXUS_PASSWORD }}@host.docker.internal:8081/repository/syspulse/ stable main" \
               > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
