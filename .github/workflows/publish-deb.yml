@@ -69,11 +69,13 @@ jobs:
       - name: Verify install via apt in Ubuntu container
         run: |
           set -euo pipefail
-          docker run --rm ubuntu:22.04 bash -c '
+          docker run --rm \
+            --add-host=host.docker.internal:host-gateway \
+            ubuntu:22.04 bash -c '
             set -euo pipefail
             apt-get update -y
             apt-get install -y --no-install-recommends ca-certificates curl
-            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/ stable main" \
+            echo "deb [trusted=yes] http://host.docker.internal:8081/repository/syspulse/ stable main" \
               > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
