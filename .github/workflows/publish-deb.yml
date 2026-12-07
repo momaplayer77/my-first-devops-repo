@@ -28,7 +28,6 @@ jobs:
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
           ls -lh dist/syspulse
 
-      # Собираем .deb внутри чистого контейнера Ubuntu
       - name: Package as .deb (inside Docker)
         id: pack
         run: |
@@ -59,12 +58,11 @@ jobs:
         run: |
           set -euo pipefail
           DEB=$(basename "${{ steps.pack.outputs.deb_path }}")
-          URL="http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/deb/binary/stable/main/syspulse/binary/amd64/${DEB}"
+          URL="http://${{ secrets.NEXUS_HOST }}:8081/service/rest/v1/components?repository=syspulse"
           echo "Uploading: ${URL}"
           curl --fail --silent --show-error \
             --user "${{ secrets.NEXUS_USER }}:${{ secrets.NEXUS_PASSWORD }}" \
-            -H "Content-Type: application/vnd.debian.binary-package" \
-            --upload-file "${{ steps.pack.outputs.deb_path }}" \
+            -F "apt.asset=@${{ steps.pack.outputs.deb_path }}" \
             "${URL}"
           echo "OK ${DEB} deployed"
 
